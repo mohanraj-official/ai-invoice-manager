@@ -5,7 +5,7 @@ import { checkInvoiceTotals } from '../validators/invoiceValidator.js'
 import { saveInvoiceExtractionPg } from './postgresInvoiceRepository.js'
 import {
   asMinorUnits, autoMatchReceipt, invoiceCode, invoiceInput, invoiceVendor, InvoiceWorkflowError,
-  normalizeInvoiceNumber, normalizePaymentReference, receiptInput,
+  normalizeInvoiceNumber, normalizePaymentReference, paymentReferenceKeys, receiptInput,
 } from './invoiceWorkflow.js'
 import type { MatchInvoice, ReceiptProof } from './invoiceWorkflow.js'
 
@@ -255,19 +255,37 @@ export async function storeInvoice(file: WorkFile, extraction: ExtractedInvoice)
 }
 
 export async function paymentByReference(proof: Pick<ReceiptProof, 'transactionReference' | 'currency'>, client: Client) {
-  const key = proof.transactionReference && normalizePaymentReference(proof.transactionReference)
-  if (!key) return undefined
+  const keys = paymentReferenceKeys(proof.transactionReference)
+  if (!keys.length) return undefined
   const { rows } = await client.query<{ id: string; amount: string; invoice_id: string | null }>(`
     SELECT p.id, p.amount, (SELECT MIN(a.invoice_id)
       FROM invoice_payment_allocations a WHERE a.payment_id = p.id
     ) AS invoice_id
     FROM invoice_payments p
-    WHERE p.currency = $1 AND (p.reference_key = $2 OR (
-      p.reference_key IS NULL AND regexp_replace(lower(p.reference), '[^a-z0-9]', '', 'g') = $2
+    WHERE p.currency = $1 AND (p.reference_key = ANY($2::text[]) OR (
+      p.reference_key IS NULL AND regexp_replace(lower(p.reference), '[^a-z0-9]', '', 'g') = ANY($2::text[])
     ))
     LIMIT 2
-  `, [proof.currency, key])
+  `, [proof.currency, keys])
   if (rows.length > 1) throw new InvoiceWorkflowError('This payment reference already appears more than once. Review the existing payments.', 409)
+  return rows[0]
+}
+
+export async function pendingReceiptByReference(
+  proof: Pick<ReceiptProof, 'transactionReference' | 'currency'>, client: Client,
+) {
+  const keys = paymentReferenceKeys(proof.transactionReference)
+  if (!keys.length) return undefined
+  const { rows } = await client.query<{
+    id: string; invoice_id: string | null; amount: string; sha256: string
+  }>(`
+    SELECT w.document_id AS id, w.target_invoice_id AS invoice_id, w.proof ->> 'amount' AS amount, i.sha256
+    FROM invoice_work_files w JOIN invoices i ON i.id = w.document_id
+    WHERE w.state = 'review' AND w.proof ->> 'currency' = $1
+      AND regexp_replace(lower(w.proof ->> 'transactionReference'), '[^a-z0-9]', '', 'g') = ANY($2::text[])
+    ORDER BY w.document_id LIMIT 2
+  `, [proof.currency, keys])
+  if (rows.length > 1) throw new InvoiceWorkflowError('This payment appears more than once in receipt review.', 409)
   return rows[0]
 }
 
@@ -331,6 +349,16 @@ export async function recordInvoicePayment(
   actor: string,
 ): Promise<string> {
   const key = proof.transactionReference ? normalizePaymentReference(proof.transactionReference) || null : null
+  const { rows: [balance] } = await client.query<{ remaining: string | null }>(`
+    SELECT (e.total - COALESCE(SUM(a.amount), 0))::text AS remaining
+    FROM invoice_extractions e
+    LEFT JOIN invoice_payment_allocations a ON a.invoice_id = e.invoice_id
+    WHERE e.invoice_id = $1 GROUP BY e.total
+  `, [invoiceId])
+  if (balance?.remaining == null || asMinorUnits(proof.amount) > asMinorUnits(balance.remaining)) {
+    throw new InvoiceWorkflowError('This payment exceeds the invoice amount still available to match. Check for an existing payment or choose the correct invoice.', 409)
+  }
+
   const sameAmountAndDate = await client.query(`
     SELECT 1 FROM invoice_payment_allocations a
     JOIN invoice_payments p ON p.id = a.payment_id
@@ -362,14 +390,14 @@ export async function lockPaymentReference(proof: Pick<ReceiptProof, 'transactio
 }
 
 async function checkStandaloneReceipt(client: Client, proof: ReceiptProof, sha256?: string, receiptNumber?: string | null) {
-  const key = proof.transactionReference && normalizePaymentReference(proof.transactionReference)
+  const keys = paymentReferenceKeys(proof.transactionReference)
   const numberKey = receiptNumber && normalizePaymentReference(receiptNumber)
   const { rows: [expense] } = await client.query<{ linked_invoice_id: string | null }>(`
     SELECT linked_invoice_id FROM standalone_expenses
-    WHERE receipt_sha256 = $1 OR (currency = $2 AND reference_key = $3)
+    WHERE receipt_sha256 = $1 OR (currency = $2 AND reference_key = ANY($3::text[]))
        OR (vendor_key = $4 AND receipt_number_key = $5)
     LIMIT 1
-  `, [sha256 ?? null, proof.currency, key, proof.vendorKey, numberKey || null])
+  `, [sha256 ?? null, proof.currency, keys, proof.vendorKey, numberKey || null])
   if (expense) {
     const message = expense.linked_invoice_id
       ? 'This payment is already linked to ' + invoiceCode(expense.linked_invoice_id) + '.'
@@ -394,6 +422,15 @@ export async function storeReceipt(
     await checkStandaloneReceipt(client, proof, file.hash, extraction.document_type === 'receipt' ? extraction.invoice_number : null)
     const paymentDuplicate = await duplicatePayment(proof, client, targetId)
     if (paymentDuplicate) return paymentDuplicate
+
+    const pending = await pendingReceiptByReference(proof, client)
+    if (pending) {
+      if ((targetId && pending.invoice_id && targetId !== pending.invoice_id) ||
+          asMinorUnits(pending.amount) !== asMinorUnits(proof.amount)) {
+        throw new InvoiceWorkflowError('This transaction reference is already in review with different payment details.', 409)
+      }
+      return { kind: 'review', invoiceId: pending.invoice_id ?? targetId ?? null, reviewId: pending.id }
+    }
 
     const id = await saveDocument(file, client)
     await saveInvoiceExtractionPg(id, { ...extraction, document_type: 'receipt', currency: proof.currency }, 'not_checked', client)

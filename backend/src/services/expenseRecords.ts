@@ -2,10 +2,10 @@ import type { PoolClient } from 'pg'
 import pool from '../db/postgres.js'
 import type { PaymentMethod } from '../types/invoice.js'
 import {
-  getInvoice, lockPaymentReference, paymentByReference, recordInvoicePayment, transaction,
+  getInvoice, lockPaymentReference, paymentByReference, pendingReceiptByReference, recordInvoicePayment, transaction,
 } from './invoiceRecords.js'
 import type { WorkFile } from './invoiceRecords.js'
-import { asMinorUnits, expenseCode, invoiceCode, invoiceVendor, InvoiceWorkflowError, normalizePaymentReference } from './invoiceWorkflow.js'
+import { asMinorUnits, expenseCode, invoiceCode, invoiceVendor, InvoiceWorkflowError, normalizePaymentReference, paymentReferenceKeys } from './invoiceWorkflow.js'
 
 export type ExpenseDetails = {
   description: string
@@ -89,6 +89,10 @@ async function checkExpenseProof(
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['invoice-document:' + file.hash])
   }
   await lockPaymentReference(keys, client)
+  const pending = await pendingReceiptByReference(keys, client)
+  if (pending && (pending.invoice_id || pending.sha256 !== file?.hash)) {
+    throw new InvoiceWorkflowError('This transaction is already in receipt review. Open the existing proof to finish matching it.', 409)
+  }
   if (keys.vendorKey && keys.receiptNumberKey) {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
       'expense-receipt:' + keys.vendorKey + ':' + keys.receiptNumberKey,
@@ -97,11 +101,11 @@ async function checkExpenseProof(
   const { rows: [duplicate] } = await client.query<{ id: string }>(`
     SELECT id FROM standalone_expenses
     WHERE id IS DISTINCT FROM $6::bigint AND (
-      receipt_sha256 = $1 OR (currency = $2 AND reference_key = $3)
+      receipt_sha256 = $1 OR (currency = $2 AND reference_key = ANY($3::text[]))
       OR (vendor_key = $4 AND receipt_number_key = $5)
     )
     LIMIT 1
-  `, [file?.hash ?? null, keys.currency, keys.referenceKey, keys.vendorKey, keys.receiptNumberKey, expense?.id ?? null])
+  `, [file?.hash ?? null, keys.currency, paymentReferenceKeys(keys.transactionReference), keys.vendorKey, keys.receiptNumberKey, expense?.id ?? null])
   if (duplicate) {
     throw new InvoiceWorkflowError('This payment is already recorded as ' + expenseCode(duplicate.id) + '.', 409)
   }
@@ -131,6 +135,9 @@ async function checkExpenseProof(
 
 export async function storeExpense(details: ExpenseDetails, requestId: string, actor: string, file?: WorkFile) {
   const keys = proofKeys(details)
+  if (file && details.method === 'upi' && !keys.referenceKey) {
+    throw new InvoiceWorkflowError('Enter the UPI transaction reference shown on the proof.')
+  }
   return transaction(async (client) => {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['expense-request:' + requestId])
     const { rows: [prior] } = await client.query<ExpenseRow>(`
@@ -173,6 +180,9 @@ export async function addExpenseReceipt(id: string, details: ExpenseDetails, fil
       throw new InvoiceWorkflowError('Use a receipt with the same payment date, amount and currency as this expense.', 409)
     }
     const keys = proofKeys({ ...details, vendor: details.vendor || expense.vendor || '' })
+    if ((expense.payment_method === 'upi' || details.method === 'upi') && !keys.referenceKey) {
+      throw new InvoiceWorkflowError('Enter the UPI transaction reference shown on the proof.')
+    }
     if (expense.payment_reference && keys.referenceKey &&
         normalizePaymentReference(expense.payment_reference) !== keys.referenceKey) {
       throw new InvoiceWorkflowError('The receipt has a different payment reference from this expense.', 409)

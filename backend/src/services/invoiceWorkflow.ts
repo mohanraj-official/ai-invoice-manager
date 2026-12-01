@@ -22,8 +22,18 @@ export function normalizeInvoiceNumber(number: string): string {
   return number.normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ')
 }
 
+const upiReferenceLabels = ['upi', 'upiref', 'upirefno', 'upireferenceno', 'upireferencenumber', 'utr', 'utrno', 'utrnumber', 'rrn', 'rrnno']
+
 export function normalizePaymentReference(reference: string): string {
-  return reference.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '')
+  const key = reference.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '')
+  const digits = key.slice(-12)
+  return /^\d{12}$/.test(digits) && upiReferenceLabels.includes(key.slice(0, -12)) ? digits : key
+}
+
+export function paymentReferenceKeys(reference: string | null): string[] {
+  const key = reference ? normalizePaymentReference(reference) : ''
+  if (!key) return []
+  return /^\d{12}$/.test(key) ? [key, ...upiReferenceLabels.map((label) => label + key)] : [key]
 }
 
 export function invoiceVendor(name: string, description = ''): { key: string; name: string } {
@@ -118,6 +128,9 @@ export function receiptInput(extracted: ExtractedInvoice, paidBy?: string): Rece
 
   const vendor = invoiceVendor(extracted.vendor.name ?? '')
   const reference = details?.transaction_reference?.trim().slice(0, 200) || null
+  if (details?.method === 'upi' && (!reference || !normalizePaymentReference(reference))) {
+    throw new InvoiceWorkflowError('Upload a UPI screenshot showing the transaction reference or UTR so the app can check for duplicates.')
+  }
   return {
     invoiceReference: details?.invoice_reference?.trim() || null,
     transactionReference: reference && normalizePaymentReference(reference) ? reference : null,

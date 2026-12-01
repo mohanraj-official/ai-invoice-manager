@@ -349,7 +349,12 @@ Follow these rules:
     order number, UPI ID, or payment transaction identifier. Only put an explicitly
     identified invoice number in invoice_reference. Prefer the UTR or bank reference
     (preserving leading zeros) for transaction_reference, otherwise use the payment
-    processor's transaction ID. Do not use the invoice number or masked account number.
+    processor's transaction ID. For UPI screenshots (PhonePe, Google Pay, Paytm, or
+    any other UPI app), identify the payment method as upi. Prefer the shared UPI or
+    bank reference printed as UPI Reference No., UTR, or RRN over app-specific
+    identifiers when both are visible. Copy only the identifier, without its label,
+    preserving any leading zeros. Never infer an obscured identifier. Do not use
+    an invoice number, recipient UPI address, or masked account number.
     Extract the date and amount of the actual payment. A printed statement that an
     invoice is paid cannot establish a separate payment date or transaction amount.
     If no payer name is visible, use null. For UPI screenshots like PhonePe, use the

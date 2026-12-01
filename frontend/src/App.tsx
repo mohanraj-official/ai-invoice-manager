@@ -506,6 +506,14 @@ export default function App({ user, onLogout }: { user: { name: string }; onLogo
   const totals = totalByCurrency(matches)
   const narrowed = Boolean(query || vendor || month || year || awaiting)
   const pendingReview = dashboard?.reviews.find((row) => row.id === review?.id)
+  const reviewInvoice = invoices.find((invoice) => invoice.id === review?.invoiceId)
+  const comparedBalance = reviewInvoice?.balanceDue
+  const reviewedAmount = pendingReview?.proof.amount
+  const reviewNote = !reviewInvoice ? 'Choose the invoice that matches this proof.' :
+    comparedBalance == null || reviewedAmount == null ? 'Check the amount on the original invoice.' :
+    Number(reviewedAmount) > Number(comparedBalance) ? 'The proof exceeds the outstanding amount. Check for an existing payment or choose another invoice.' :
+    Number(reviewedAmount) < Number(comparedBalance) ? 'This proof covers part of the outstanding amount.' :
+    'The amounts agree. Check the vendor and invoice reference before confirming.'
 
   function openReceipt(invoice: Invoice) {
     setModalError('')
@@ -757,7 +765,7 @@ export default function App({ user, onLogout }: { user: { name: string }; onLogo
         </form>
       </Modal>}
       {review && pendingReview && <Modal title="Match receipt" busy={Boolean(busy)} onClose={() => setReview(undefined)}>
-        <p className="dialog-intro">Compare the payment proof with the invoice before confirming.</p>
+        <p className="dialog-intro">{reviewNote}</p>
         <div className="proof-preview">
           <strong>{pendingReview.proof.vendorName ?? pendingReview.filename}</strong>
           <span>{formatMoney(pendingReview.proof.amount, pendingReview.proof.currency)} · {formatDate(pendingReview.proof.paymentDate)}</span>
@@ -774,9 +782,11 @@ export default function App({ user, onLogout }: { user: { name: string }; onLogo
               )}
             </select>
           </label>
-          {invoices.find((invoice) => invoice.id === review.invoiceId)?.invoiceUrl && <a
-            href={invoices.find((invoice) => invoice.id === review.invoiceId)?.invoiceUrl ?? undefined}
-            target="_blank" rel="noreferrer">Open selected invoice ↗</a>}
+          {reviewInvoice && <div className="proof-preview">
+            <strong>{reviewInvoice.vendor ?? reviewInvoice.invoiceId}</strong>
+            <span>Outstanding {formatMoney(reviewInvoice.balanceDue, reviewInvoice.currency)}</span>
+            {reviewInvoice.invoiceUrl && <a href={reviewInvoice.invoiceUrl} target="_blank" rel="noreferrer">Open selected invoice ↗</a>}
+          </div>}
           {modalError && <p className="inline-error" role="alert">{modalError}</p>}
           <button className="button button-primary" type="submit" disabled={Boolean(busy) || !review.invoiceId}>
             {busy ? 'Confirming…' : 'Confirm match'}
