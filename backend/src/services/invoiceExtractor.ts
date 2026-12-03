@@ -160,7 +160,7 @@ function sleep(ms: number): Promise<void> {
   })
 }
 
-function getErrorStatus(error: unknown): number | undefined {
+export function getErrorStatus(error: unknown): number | undefined {
   if (typeof error !== 'object' || error === null) {
     return undefined
   }

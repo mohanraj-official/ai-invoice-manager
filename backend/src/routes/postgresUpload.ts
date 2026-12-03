@@ -4,7 +4,7 @@ import type { Response } from 'express'
 import { fileTypeFromBuffer } from 'file-type'
 import multer from 'multer'
 import { z } from 'zod'
-import { extractInvoice } from '../services/invoiceExtractor.js'
+import { extractInvoice, getErrorStatus } from '../services/invoiceExtractor.js'
 import { findDuplicateDocument, storeInvoice, storeReceipt } from '../services/invoiceRecords.js'
 import type { WorkFile } from '../services/invoiceRecords.js'
 import { InvoiceWorkflowError } from '../services/invoiceWorkflow.js'
@@ -77,8 +77,26 @@ router.post('/', acceptDocument, async (req, res) => {
       return
     }
 
-    const extraction = await extractInvoice(file.buffer, file.mimeType).catch(() => {
-      throw new InvoiceWorkflowError('The document reader could not return a complete result. Try again with a clear PDF or image.', 502)
+    const extraction = await extractInvoice(file.buffer, file.mimeType).catch((error: unknown) => {
+      const status = getErrorStatus(error)
+      const message = error instanceof Error ? error.message : ''
+      const advice = new Map<number, string>([
+        [401, 'The AI provider rejected the API key. Check the key configured for this preview.'],
+        [402, 'The AI provider reports insufficient credits. Check the OpenRouter balance and key spending limit.'],
+        [403, 'The AI provider denied this request. Check the key permissions and model access.'],
+        [404, 'The AI provider could not find the configured model. Check the model ID and PDF support.'],
+        [429, 'The AI provider is rate limiting requests. Wait briefly and try again.'],
+      ])
+      console.warn('Invoice extraction failed', {
+        providerStatus: status ?? null,
+        reason: message === 'AI extraction is not configured' ? 'missing configuration' : 'provider or parsing error',
+      })
+      throw new InvoiceWorkflowError(
+        message === 'AI extraction is not configured'
+          ? 'AI extraction is unavailable. Set the OpenRouter API key and restart the backend.'
+          : advice.get(status ?? 0) ?? 'The AI provider could not read this document. Try again or record the expense manually.',
+        502,
+      )
     })
     const detected = kind === 'auto' ? extraction.document_type : kind
     if (detected !== 'invoice' && detected !== 'receipt') throw new InvoiceWorkflowError('Choose Record expense if this is a purchase the app could not identify.')
