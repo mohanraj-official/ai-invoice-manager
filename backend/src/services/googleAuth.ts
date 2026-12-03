@@ -62,7 +62,9 @@ export function getGoogleAuthUrl(state: string): string {
   return googleOAuthClient.generateAuthUrl({
     access_type: 'offline',
     prompt: 'consent',
-    scope: GOOGLE_SCOPES,
+    scope: process.env.GMAIL_BILLING_IMPORT_ENABLED === 'true'
+      ? [...GOOGLE_SCOPES, 'https://www.googleapis.com/auth/gmail.readonly'] : GOOGLE_SCOPES,
+    ...(process.env.ADMIN_USER_EMAIL ? { login_hint: process.env.ADMIN_USER_EMAIL } : {}),
     state,
   })
 }

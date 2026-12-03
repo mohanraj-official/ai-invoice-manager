@@ -1,4 +1,6 @@
 import { Router } from 'express'
+import { google } from 'googleapis'
+import { billingEmailEnabled, billingOwner, runBillingEmailImport } from '../services/billingEmailImport.js'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import 'express-session'
 
@@ -88,6 +90,17 @@ router.get('/callback', async (req, res) => {
         null,
     }
 
+    if (billingEmailEnabled()) {
+      if (!tokens.access_token) throw new Error('Google did not return an access token')
+      const candidate = new google.auth.OAuth2()
+      candidate.setCredentials({ access_token: tokens.access_token })
+      const { data } = await google.gmail({ version: 'v1', auth: candidate }).users.getProfile({ userId: 'me' })
+      if (data.emailAddress?.toLowerCase() !== billingOwner()) {
+        res.status(403).send('Connect the business Gmail account configured as the app owner.')
+        return
+      }
+    }
+
     // Persist before accepting the authorization.
     await saveGoogleTokens(updated)
 
@@ -100,6 +113,7 @@ router.get('/callback', async (req, res) => {
       })
     })
 
+    void runBillingEmailImport()
     console.log('Google authorization saved successfully')
 
     res.status(200).send(

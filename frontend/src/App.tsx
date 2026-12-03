@@ -52,6 +52,7 @@ type Dashboard = {
   reviews: ReceiptReview[]
   googleConnected: boolean
   canConnectGoogle: boolean
+  billingEmail?: { state: 'disabled' | 'connect' | 'ready' | 'checking' | 'setup' | 'error'; failed: number }
 }
 
 type Expense = {
@@ -480,11 +481,13 @@ export default function App({ user, onLogout }: { user: { name: string }; onLogo
       window.removeEventListener('focus', refreshWhenFocused)
     }
   }, [load])
+  const checkingMail = dashboard?.billingEmail?.state === 'checking'
+  const mailEnabled = Boolean(dashboard?.billingEmail && dashboard.billingEmail.state !== 'disabled')
   useEffect(() => {
-    if (!syncing) return
-    const timer = window.setInterval(() => { if (!document.hidden) void load() }, 4000)
+    if (!syncing && !mailEnabled) return
+    const timer = window.setInterval(() => { if (!document.hidden) void load() }, syncing || checkingMail ? 4000 : 60000)
     return () => window.clearInterval(timer)
-  }, [load, syncing])
+  }, [load, syncing, checkingMail, mailEnabled])
 
   const invoices = dashboard?.invoices ?? []
   const vendorOptions = [...new Set(invoices.flatMap((invoice) => invoice.vendor ? [invoice.vendor] : []))].sort((a, b) => a.localeCompare(b))
@@ -651,6 +654,17 @@ export default function App({ user, onLogout }: { user: { name: string }; onLogo
         {dashboard && !dashboard.googleConnected && <p className="feedback">
           Drive and Sheets will sync once Google is connected.
           {dashboard.canConnectGoogle && <> <a href="/api/auth/google/login" target="_blank" rel="noreferrer">Connect Google</a></>}
+        </p>}
+
+        {dashboard?.billingEmail && dashboard.billingEmail.state !== 'disabled' && <p className="feedback">
+          {dashboard.billingEmail.state === 'connect' ? <>
+            Connect business Gmail to import Google Workspace and Claude bills.{' '}
+            {dashboard.canConnectGoogle && <a href="/api/auth/google/login" target="_blank" rel="noreferrer">Connect Gmail</a>}
+          </> : dashboard.billingEmail.state === 'checking' ? 'Checking Gmail for Google Workspace and Claude bills…'
+            : dashboard.billingEmail.state === 'ready' ? 'Gmail import is on for Google Workspace and Claude.'
+            : dashboard.billingEmail.state === 'setup' ? 'Gmail import is waiting for database setup.'
+            : 'Gmail import is temporarily unavailable and will retry.'}
+          {dashboard.billingEmail.failed > 0 && ` ${dashboard.billingEmail.failed} attachment(s) could not be added yet.`}
         </p>}
 
         {!!dashboard?.reviews.length && (

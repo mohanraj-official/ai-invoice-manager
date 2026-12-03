@@ -1,5 +1,6 @@
 import { Router } from 'express'
 import { OAuth2Client } from 'google-auth-library'
+import { isAllowedUser } from '../middleware/requireAuth.js'
 
 const router = Router()
 
@@ -10,13 +11,6 @@ if (!clientId) {
 }
 
 const googleClient = new OAuth2Client(clientId)
-
-const allowedEmails = new Set(
-  (process.env.ALLOWED_USER_EMAILS ?? '')
-    .split(',')
-    .map((email) => email.trim().toLowerCase())
-    .filter(Boolean)
-)
 
 router.post('/login', async (req, res) => {
   const credential = req.body?.credential
@@ -39,7 +33,7 @@ router.post('/login', async (req, res) => {
       !email ||
       payload?.email_verified !== true ||
       payload.hd !== 'chatdeal.in' ||
-      !allowedEmails.has(email)
+      !isAllowedUser(email)
     ) {
       res.status(403).json({ error: 'Access denied' })
       return
@@ -75,8 +69,8 @@ router.post('/login', async (req, res) => {
 
 router.get('/me', (req, res) => {
   res.json({
-    authenticated: Boolean(req.session.user),
-    user: req.session.user ?? null,
+    authenticated: Boolean(req.session.user && isAllowedUser(req.session.user.email)),
+    user: req.session.user && isAllowedUser(req.session.user.email) ? req.session.user : null,
   })
 })
 

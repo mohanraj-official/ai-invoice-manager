@@ -156,9 +156,10 @@ export type MatchInvoice = {
 }
 
 export function autoMatchReceipt(proof: ReceiptProof, candidates: MatchInvoice[], selectedId?: string): string | null {
-  if (!proof.successful || !proof.vendorKey || !proof.transactionReference) return null
+  if (!proof.successful || !proof.vendorKey) return null
 
   const referencedNumber = proof.invoiceReference && normalizeInvoiceNumber(proof.invoiceReference)
+  if (!proof.transactionReference && !referencedNumber) return null
   const candidatesWithVendor = candidates.filter((invoice) =>
     invoice.vendorKey === proof.vendorKey && invoice.currency === proof.currency && invoice.invoiceDate &&
     invoice.invoiceDate <= proof.paymentDate,
@@ -172,7 +173,8 @@ export function autoMatchReceipt(proof: ReceiptProof, candidates: MatchInvoice[]
 
   const match = matches.length === 1 ? matches[0] : undefined
   if (!match || (selectedId && match.id !== selectedId)) return null
-  if (!referencedNumber && (match.balanceDue === null || asMinorUnits(match.balanceDue) !== asMinorUnits(proof.amount))) return null
+  if ((!referencedNumber || !proof.transactionReference) &&
+      (match.balanceDue === null || asMinorUnits(match.balanceDue) !== asMinorUnits(proof.amount))) return null
   return match.id
 }
 

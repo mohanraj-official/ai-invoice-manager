@@ -4,6 +4,7 @@ import pool from '../db/postgres.js'
 import { googleOAuthClient } from '../services/googleAuth.js'
 import { confirmReceipt, getInvoice, getPayments, listReviews, presentInvoice } from '../services/invoiceRecords.js'
 import type { InvoiceRow } from '../services/invoiceRecords.js'
+import { billingEmailStatus } from '../services/billingEmailImport.js'
 import { runInvoiceSync } from '../services/sheetSyncWorker.js'
 import { sendWorkflowError } from './postgresUpload.js'
 
@@ -12,15 +13,17 @@ const id = z.string().regex(/^[1-9]\d{0,17}$/)
 
 router.get('/invoices', async (req, res) => {
   try {
-    const [result, reviews] = await Promise.all([
+    const [result, reviews, billingEmail] = await Promise.all([
       pool.query<InvoiceRow>(`
         SELECT * FROM invoice_register ORDER BY uploaded_at DESC, id DESC
       `),
       listReviews(),
+      billingEmailStatus(),
     ])
     res.set('Cache-Control', 'no-store').json({
       invoices: result.rows.map(presentInvoice),
       reviews,
+      billingEmail,
       googleConnected: Boolean(googleOAuthClient.credentials.refresh_token || googleOAuthClient.credentials.access_token),
       canConnectGoogle: Boolean(process.env.ADMIN_USER_EMAIL &&
         process.env.ADMIN_USER_EMAIL.trim().toLowerCase() === req.session.user?.email.toLowerCase()),

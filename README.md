@@ -126,6 +126,8 @@
 
 Use a separate Neon database or branch, Drive folder, and Sheet tab for testing. Copy `backend/.env.example` to `backend/.env` for local development, or set the matching variables on Render. Set `VITE_GOOGLE_CLIENT_ID` in the frontend build environment. Connect Drive and Sheets from the app with the admin account and make sure it has write access to the configured folder and tab.
 
+Optional billing email import is limited to Google Workspace and Claude PDFs, including Claude billing emails forwarded from the subscription mailbox. Apply the migrations in the test database, enable the Gmail API for the existing Google OAuth client, set `ADMIN_USER_EMAIL` to the business mailbox, and set `GMAIL_BILLING_IMPORT_ENABLED=true`. This mode permits sign-in only as that owner. Use **Connect Gmail** in the app to grant read-only Gmail access. The first scan includes existing messages and checks again every 15 minutes while the backend is running. Incoming PDFs that need a manual match appear in receipt review. The same mailbox remains the only authorization. Configure filtered forwarding in the Claude mailbox.
+
 From `backend`, run `npm ci`, `npm run build`, `npm run migrate`, then `npm run start`. For local frontend development, run `npm ci` and `npm run dev` from `frontend`. For Render, build the frontend with the production client ID and run the backend with `NODE_ENV=production`.
 
 OpenRouter is configured to use endpoints that support structured output, zero data retention, and restricted data collection. Choose a compatible provider with native PDF and image support.

@@ -17,6 +17,13 @@ const allowedEmails = new Set(
     .filter(Boolean)
 )
 
+export function isAllowedUser(email: string): boolean {
+  if (process.env.GMAIL_BILLING_IMPORT_ENABLED === 'true') {
+    return email === process.env.ADMIN_USER_EMAIL?.trim().toLowerCase()
+  }
+  return allowedEmails.has(email)
+}
+
 export const requireAuth: RequestHandler = (req, res, next) => {
   const email = req.session.user?.email?.toLowerCase()
 
@@ -28,7 +35,7 @@ export const requireAuth: RequestHandler = (req, res, next) => {
     return
   }
 
-  if (!allowedEmails.has(email)) {
+  if (!isAllowedUser(email)) {
     res.status(403).json({
       success: false,
       error: 'Access denied',

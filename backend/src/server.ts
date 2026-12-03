@@ -1,3 +1,4 @@
+import { startBillingEmailImport } from './services/billingEmailImport.js'
 import { startSheetSyncWorker } from './services/sheetSyncWorker.js'
 import { expenseStorageReady, startExpenseSyncWorker } from './services/expenseSyncWorker.js'
 
@@ -243,6 +244,7 @@ function startInvoiceWorkflowWhenReady() {
       clearInterval(timer)
       startSheetSyncWorker()
       startExpenseSyncWorker()
+      startBillingEmailImport()
     }
   }
   const retry = () => { void check().catch(() => console.error('Could not check the invoice schema')) }

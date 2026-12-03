@@ -45,7 +45,10 @@ export const acceptDocument: import('express').RequestHandler = (req, res, next)
 }
 
 export async function readUploadedDocument(uploaded: Express.Multer.File): Promise<WorkFile> {
-  const { originalname, buffer } = uploaded
+  return makeWorkFile(uploaded.originalname, uploaded.buffer)
+}
+
+export async function makeWorkFile(originalname: string, buffer: Buffer): Promise<WorkFile> {
   const detected = await fileTypeFromBuffer(buffer).catch(() => undefined)
   if (!detected || !allowed.has(detected.mime)) {
     throw new InvoiceWorkflowError('Choose a valid PDF, JPG, or PNG.', 415)
