@@ -11,9 +11,9 @@ import { runInvoiceSync } from './sheetSyncWorker.js'
 const maxFilesPerRun = 12
 const maxFileBytes = 10 * 1024 * 1024
 const intervalMs = 15 * 60 * 1000
-const claudeSenders = new Set(['claude.subscription.cd@gmail.com', 'billing@anthropic.com'])
+const claudeSenders = new Set(['claude.subscription.cd@gmail.com', 'billing@anthropic.com', 'invoice+statements@mail.anthropic.com'])
 const workspaceSender = 'payments-noreply@google.com'
-const gmailQuery = 'has:attachment filename:pdf {from:payments-noreply@google.com from:claude.subscription.cd@gmail.com from:billing@anthropic.com}'
+const gmailQuery = 'has:attachment filename:pdf {from:payments-noreply@google.com from:claude.subscription.cd@gmail.com from:billing@anthropic.com from:invoice+statements@mail.anthropic.com}'
 
 type State = 'disabled' | 'connect' | 'ready' | 'checking' | 'setup' | 'error'
 let state: State = 'connect'
