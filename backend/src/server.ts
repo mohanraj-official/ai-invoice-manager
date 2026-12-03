@@ -237,7 +237,7 @@ app.use(
 function startInvoiceWorkflowWhenReady() {
   const check = async () => {
     const { rows } = await pool.query<{ ready: boolean }>(
-      "SELECT to_regclass('public.invoice_register') IS NOT NULL AND to_regclass('public.standalone_expenses') IS NOT NULL AS ready",
+      "SELECT to_regclass('public.invoice_register') IS NOT NULL AND to_regclass('public.standalone_expenses') IS NOT NULL AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'standalone_expenses' AND column_name = 'payer_name') AS ready",
     )
     if (!invoiceWorkflowReady && rows[0]?.ready) {
       invoiceWorkflowReady = true

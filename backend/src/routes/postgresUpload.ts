@@ -16,9 +16,9 @@ const upload = multer({
   limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 3, parts: 4 },
 }).single('files')
 const document = z.object({
-  kind: z.enum(['invoice', 'receipt']).default('invoice'),
+  kind: z.enum(['invoice', 'receipt', 'auto']).default('invoice'),
   invoiceId: z.string().regex(/^[1-9]\d{0,17}$/).optional(),
-  paidBy: z.string().trim().max(120).optional(),
+  paidBy: z.enum(['Rajan', 'Mohan', 'Rajkumar']).optional(),
 })
 const allowed = new Set(['application/pdf', 'image/jpeg', 'image/png'])
 
@@ -80,7 +80,9 @@ router.post('/', acceptDocument, async (req, res) => {
     const extraction = await extractInvoice(file.buffer, file.mimeType).catch(() => {
       throw new InvoiceWorkflowError('The document reader could not return a complete result. Try again with a clear PDF or image.', 502)
     })
-    const result = kind === 'invoice'
+    const detected = kind === 'auto' ? extraction.document_type : kind
+    if (detected !== 'invoice' && detected !== 'receipt') throw new InvoiceWorkflowError('Choose Record expense if this is a purchase the app could not identify.')
+    const result = detected === 'invoice'
       ? await storeInvoice(file, extraction)
       : await storeReceipt(file, extraction, actor, invoiceId, paidBy)
     void runInvoiceSync()

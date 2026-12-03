@@ -200,3 +200,12 @@ a { color: var(--green-dark); text-underline-offset: 3px; }
   .account > span { max-width: 90px; }
   .filters select { padding-inline: 5px; font-size: .78rem; }
 }
+
+.batch-results {
+  padding-inline-start: 2rem;
+  overflow-wrap: anywhere;
+}
+
+.batch-results li + li {
+  margin-block-start: 0.35rem;
+}

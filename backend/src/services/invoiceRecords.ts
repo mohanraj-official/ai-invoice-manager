@@ -154,7 +154,7 @@ export async function listReviews(): Promise<ReviewRow[]> {
 }
 
 export async function findDuplicateDocument(
-  hash: string, kind: DocumentType, targetId?: string, client: Client = pool,
+  hash: string, kind: DocumentType | 'auto', targetId?: string, client: Client = pool,
 ): Promise<UploadResult | null> {
   const { rows: [row] } = await client.query<{
     id: string
@@ -173,13 +173,14 @@ export async function findDuplicateDocument(
   `, [hash])
 
   if (!row) return null
-  if (row.kind !== kind) {
+  if (kind !== 'auto' && row.kind !== kind) {
     throw new InvoiceWorkflowError('This file is already stored as another document. Choose a separate original.', 409)
   }
-  if (kind === 'invoice') return { kind: 'duplicate', invoiceId: row.id }
+  if (row.kind === 'invoice') return { kind: 'duplicate', invoiceId: row.id }
+  if (row.kind !== 'receipt') return null
   if (row.state === 'review') {
     const { rowCount } = await client.query('SELECT 1 FROM standalone_expenses WHERE receipt_sha256 = $1', [hash])
-    if (rowCount) throw new InvoiceWorkflowError('This receipt is already in Expenses without invoices. Open the expense to link it.', 409)
+    if (rowCount) throw new InvoiceWorkflowError('This receipt is already in Expenses. Open the expense to link it.', 409)
     return { kind: 'review', invoiceId: targetId ?? row.invoice_id, reviewId: row.id }
   }
   if (targetId && row.invoice_id && row.invoice_id !== targetId) {

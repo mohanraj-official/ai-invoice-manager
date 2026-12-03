@@ -82,13 +82,13 @@ export function invoiceInput(extracted: ExtractedInvoice) {
   ))].slice(0, 3).join(' · ').slice(0, 320) || extracted.category
   const vendor = invoiceVendor(extracted.vendor.name ?? '', description ?? '')
 
-  if (!vendor.key || !invoiceNumber || !isoDate.safeParse(date).success || !currencyCode.test(currency) || !total) {
-    throw new InvoiceWorkflowError('Upload a clear invoice showing the vendor, invoice number, date, currency, and total.')
+  if (!vendor.key || !isoDate.safeParse(date).success || !currencyCode.test(currency) || !total) {
+    throw new InvoiceWorkflowError('Upload a clear invoice showing the vendor, date, currency, and total.')
   }
 
   return {
-    invoiceNumber,
-    invoiceNumberKey: normalizeInvoiceNumber(invoiceNumber),
+    invoiceNumber: invoiceNumber || null,
+    invoiceNumberKey: invoiceNumber ? normalizeInvoiceNumber(invoiceNumber) : null,
     vendor,
     currency,
     total,
@@ -131,6 +131,8 @@ export function receiptInput(extracted: ExtractedInvoice, paidBy?: string): Rece
   if (details?.method === 'upi' && (!reference || !normalizePaymentReference(reference))) {
     throw new InvoiceWorkflowError('Upload a UPI screenshot showing the transaction reference or UTR so the app can check for duplicates.')
   }
+  const extractedPayer = details?.payer_name?.trim().toLowerCase()
+  const knownPayer = ['Rajan', 'Mohan', 'Rajkumar'].find((name) => name.toLowerCase() === extractedPayer)
   return {
     invoiceReference: details?.invoice_reference?.trim() || null,
     transactionReference: reference && normalizePaymentReference(reference) ? reference : null,
@@ -139,7 +141,7 @@ export function receiptInput(extracted: ExtractedInvoice, paidBy?: string): Rece
     amount,
     vendorName: vendor.name || null,
     vendorKey: vendor.key,
-    paidBy: paidBy?.trim() || details?.payer_name?.trim().slice(0, 120) || null,
+    paidBy: paidBy?.trim() || knownPayer || null,
     method: details?.method ?? 'other',
     successful: details?.status === 'successful' || (details?.status !== 'unknown' && extracted.payment_status === 'paid'),
   }

@@ -1,5 +1,8 @@
 import { Router } from 'express'
 import { z } from 'zod'
+import { exportExpenses } from '../services/expenseExport.js'
+import { requireAdmin } from '../middleware/requireAdmin.js'
+import pool from '../db/postgres.js'
 import { extractInvoice } from '../services/invoiceExtractor.js'
 import { addExpenseReceipt, linkExpenseToInvoice, listExpenses, storeExpense } from '../services/expenseRecords.js'
 import { asMinorUnits, InvoiceWorkflowError, receiptInput } from '../services/invoiceWorkflow.js'
@@ -17,6 +20,7 @@ const detailsSchema = z.object({
     /^(?:0|[1-9]\d{0,12})(?:\.\d{1,2})?$/.test(value) && asMinorUnits(value) > 0n),
   transactionReference: z.string().trim().max(200).default(''),
   receiptNumber: z.string().trim().max(200).default(''),
+  paidBy: z.enum(['', 'Rajan', 'Mohan', 'Rajkumar']).default(''),
   method: z.enum(['bank', 'card', 'upi', 'cash', 'other']).default('other'),
 })
 
@@ -28,6 +32,10 @@ function readDetails(body: { details?: unknown } | undefined) {
     return undefined
   }
 }
+
+router.post('/export', requireAdmin, async (_req, res) => {
+  try { res.json(await exportExpenses()) } catch (error) { sendWorkflowError(res, error) }
+})
 
 router.get('/', async (_req, res) => {
   try {
@@ -73,6 +81,22 @@ router.post('/', acceptDocument, async (req, res) => {
     const expense = await storeExpense(request.data.details, request.data.requestId, actor, file)
     void runExpenseSync()
     res.status(201).json(expense)
+  } catch (error) {
+    sendWorkflowError(res, error)
+  }
+})
+
+router.post('/:id/payer', async (req, res) => {
+  const expenseId = id.safeParse(req.params.id)
+  const payer = z.enum(['', 'Rajan', 'Mohan', 'Rajkumar']).safeParse(req.body?.paidBy)
+  if (!expenseId.success || !payer.success) { res.status(400).json({ error: 'Choose a valid payer.' }); return }
+  try {
+    const { rowCount } = await pool.query(
+      'UPDATE standalone_expenses SET payer_name = $2, sync_at = NOW() WHERE id = $1 AND linked_invoice_id IS NULL',
+      [expenseId.data, payer.data || null],
+    )
+    if (!rowCount) { res.status(404).json({ error: 'Standalone expense not found.' }); return }
+    res.json({ paidBy: payer.data || null })
   } catch (error) {
     sendWorkflowError(res, error)
   }

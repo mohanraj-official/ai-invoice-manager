@@ -16,6 +16,7 @@ export type ExpenseDetails = {
   method: PaymentMethod
   transactionReference: string
   receiptNumber: string
+  paidBy?: string
 }
 
 export type ExpenseRow = {
@@ -28,6 +29,7 @@ export type ExpenseRow = {
   payment_method: PaymentMethod
   payment_reference: string | null
   receipt_number: string | null
+  payer_name: string | null
   receipt_sha256: string | null
   receipt_url: string | null
   linked_invoice_id: string | null
@@ -36,7 +38,7 @@ export type ExpenseRow = {
 }
 
 export const expenseColumns = `id, description, vendor, payment_date::text, currency, amount,
-  payment_method, payment_reference, receipt_number, receipt_sha256, receipt_url,
+  payment_method, payment_reference, receipt_number, payer_name, receipt_sha256, receipt_url,
   linked_invoice_id, linked_payment_id, sync_at`
 
 export function expenseStatus(row: ExpenseRow) {
@@ -53,6 +55,7 @@ function presentExpense(row: ExpenseRow) {
     paymentDate: row.payment_date,
     amount: row.amount,
     currency: row.currency,
+    paidBy: row.payer_name,
     status: expenseStatus(row),
     hasReceipt: Boolean(row.receipt_sha256),
     receiptUrl: row.receipt_url,
@@ -149,13 +152,13 @@ export async function storeExpense(details: ExpenseDetails, requestId: string, a
     const { rows: [row] } = await client.query<ExpenseRow>(`
       INSERT INTO standalone_expenses (request_id, description, vendor, vendor_key, payment_date, currency, amount,
         payment_method, payment_reference, reference_key, receipt_number, receipt_number_key,
-        receipt_sha256, receipt_mime_type, receipt_content, recorded_by)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+        receipt_sha256, receipt_mime_type, receipt_content, recorded_by, payer_name)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
       RETURNING ${expenseColumns}
     `, [
       requestId, details.description, keys.vendor, keys.vendorKey, details.paymentDate, details.currency, details.amount,
       details.method, keys.transactionReference, keys.referenceKey, keys.receiptNumber, keys.receiptNumberKey,
-      file?.hash ?? null, file?.mimeType ?? null, file?.buffer ?? null, actor,
+      file?.hash ?? null, file?.mimeType ?? null, file?.buffer ?? null, actor, details.paidBy || null,
     ])
     if (!row) throw new Error('Expense insert returned no ID')
     return presentExpense(row)
@@ -192,11 +195,11 @@ export async function addExpenseReceipt(id: string, details: ExpenseDetails, fil
       UPDATE standalone_expenses SET receipt_sha256 = $2, receipt_mime_type = $3, receipt_content = $4,
         vendor = COALESCE($5, vendor), vendor_key = COALESCE($6, vendor_key),
         payment_reference = COALESCE(payment_reference, $7), reference_key = COALESCE(reference_key, $8),
-        receipt_number = $9, receipt_number_key = $10, sync_at = NOW()
+        receipt_number = $9, receipt_number_key = $10, payer_name = COALESCE($11, payer_name), sync_at = NOW()
       WHERE id = $1 RETURNING ${expenseColumns}
     `, [
       id, file.hash, file.mimeType, file.buffer, keys.vendor, keys.vendorKey,
-      keys.transactionReference, keys.referenceKey, keys.receiptNumber, keys.receiptNumberKey,
+      keys.transactionReference, keys.referenceKey, keys.receiptNumber, keys.receiptNumberKey, details.paidBy || null,
     ])
     if (!updated) throw new Error('Expense receipt update returned no ID')
     return presentExpense(updated)
@@ -214,7 +217,7 @@ export async function linkExpenseToInvoice(id: string, invoiceId: string, actor:
       currency: expense.currency,
       amount: expense.amount,
       method: expense.payment_method,
-      paidBy: null,
+      paidBy: expense.payer_name,
     }
     await lockPaymentReference(payment, client)
     await client.query('SELECT id FROM invoices WHERE id = $1 FOR UPDATE', [invoiceId])

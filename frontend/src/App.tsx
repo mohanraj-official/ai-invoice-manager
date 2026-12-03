@@ -50,6 +50,7 @@ type ReceiptReview = {
 type Dashboard = {
   invoices: Invoice[]
   reviews: ReceiptReview[]
+  canExportExpenses?: boolean
   googleConnected: boolean
   canConnectGoogle: boolean
   billingEmail?: { state: 'disabled' | 'connect' | 'ready' | 'checking' | 'setup' | 'error'; failed: number }
@@ -66,6 +67,7 @@ type Expense = {
   status: string
   hasReceipt: boolean
   receiptUrl: string | null
+  paidBy?: string | null
   linkedInvoice: string | null
   syncPending: boolean
 }
@@ -76,6 +78,7 @@ type ExpenseDraft = {
   paymentDate: string
   currency: string
   amount: string
+  paidBy?: string
   method?: string
   transactionReference?: string
   receiptNumber?: string
@@ -85,6 +88,12 @@ type UploadResult = {
   kind: 'invoice' | 'receipt' | 'duplicate' | 'review'
   invoiceId: string | null
   reviewId?: string
+}
+
+const payers = ['Rajan', 'Mohan', 'Rajkumar']
+
+function PayerOptions() {
+  return <><option value="">Select payer</option>{payers.map((name) => <option key={name}>{name}</option>)}</>
 }
 
 const months = [
@@ -113,7 +122,7 @@ function formatDate(value: string | null) {
   }).format(date)
 }
 
-function totalByCurrency(invoices: Invoice[]) {
+function totalByCurrency(invoices: Pick<Invoice, 'currency' | 'total'>[]) {
   const amounts = new Map<string, bigint>()
   for (const { currency, total } of invoices) {
     if (!currency || total === null) continue
@@ -167,7 +176,27 @@ function Modal({ title, busy, onClose, children }: {
 
 function InvoiceDetails({ invoice, onReceipt }: { invoice: Invoice; onReceipt: () => void }) {
   const [activity, setActivity] = useState<{ payments: Payment[]; error: string }>()
+  const [savingPayer, setSavingPayer] = useState(false)
+  const [payerError, setPayerError] = useState('')
   const { id, amountPaid, syncPending } = invoice
+
+  async function updatePayer(paymentId: string, paidBy: string) {
+    setPayerError('')
+    setSavingPayer(true)
+    try {
+      const saved = await api<{ paidBy: string | null }>('/api/invoices/' + id + '/payments/' + paymentId + '/payer', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paidBy }),
+      })
+      setActivity((current) => current && { ...current, payments: current.payments.map((payment) =>
+        payment.id === paymentId ? { ...payment, paidBy: saved.paidBy } : payment) })
+    } catch (error) {
+      setPayerError(error instanceof Error ? error.message : 'Could not save payer.')
+    } finally {
+      setSavingPayer(false)
+    }
+  }
   useEffect(() => {
     const controller = new AbortController()
     void api<{ payments: Payment[] }>('/api/invoices/' + id, { signal: controller.signal })
@@ -187,12 +216,18 @@ function InvoiceDetails({ invoice, onReceipt }: { invoice: Invoice; onReceipt: (
         {Number(invoice.overpayment) > 0 && <div><dt>Overpayment</dt><dd>{formatMoney(invoice.overpayment, invoice.currency)}</dd></div>}
       </dl>
       {activity?.error && <p className="inline-error" role="alert">{activity.error}</p>}
+      {payerError && <p className="inline-error" role="alert">{payerError}</p>}
       {!!activity?.payments.length && (
         <ul className="payment-entries" aria-label="Verified payments">
           {activity.payments.map((payment) => (
             <li key={payment.id}>
               <span><strong>{formatMoney(payment.amount, payment.currency)}</strong> · {formatDate(payment.date)}
                 {payment.paidBy && ' · ' + payment.paidBy}</span>
+              <label>Paid by{' '}
+                <select value={payment.paidBy ?? ''} disabled={savingPayer} onChange={(event) => void updatePayer(payment.id, event.target.value)}>
+                  <PayerOptions />
+                </select>
+              </label>
               <div className="proof-links">
                 {payment.receipts.map((receipt, index) => <a key={receipt.url} href={receipt.url} target="_blank" rel="noreferrer">
                   {payment.receipts.length === 1 ? 'Payment proof' : 'Proof ' + (index + 1)}
@@ -221,6 +256,7 @@ function ExpenseForm({ expense, initialFile, onClose, onSave }: {
   const [receiptRead, setReceiptRead] = useState(false)
   const [requestId] = useState(() => crypto.randomUUID())
   const [draft, setDraft] = useState<ExpenseDraft>(() => ({
+    paidBy: expense?.paidBy ?? '',
     description: expense?.description ?? '',
     vendor: expense?.vendor ?? '',
     amount: expense?.amount ?? '',
@@ -244,6 +280,7 @@ function ExpenseForm({ expense, initialFile, onClose, onSave }: {
       const proof = await api<ExpenseDraft>('/api/expenses/read-receipt', { method: 'POST', body: form })
       setDraft({
         ...proof,
+        paidBy: expense?.paidBy ?? '',
         description: expense?.description ?? proof.description,
         vendor: proof.vendor || expense?.vendor || '',
       })
@@ -325,6 +362,11 @@ function ExpenseForm({ expense, initialFile, onClose, onSave }: {
             <input value={draft.vendor} onChange={(event) => setDraft({ ...draft, vendor: event.target.value })}
               maxLength={160} disabled={Boolean(busy)} />
           </label>
+          <label>Paid by <span className="optional">(optional)</span>
+            <select value={draft.paidBy ?? ''} disabled={Boolean(busy)} onChange={(event) => setDraft({ ...draft, paidBy: event.target.value })}>
+              <PayerOptions />
+            </select>
+          </label>
           {mode === 'receipt' && draft.receiptNumber && <small>Receipt {draft.receiptNumber}</small>}
         </>}
         {error && <p className="inline-error" role="alert">{error}</p>}
@@ -381,50 +423,6 @@ function LinkExpense({ expense, invoices, onClose, onSave }: {
   </Modal>
 }
 
-function ExpenseList({ expenses, onReceipt, onLink }: {
-  expenses: Expense[]
-  onReceipt: (expense: Expense) => void
-  onLink: (expense: Expense) => void
-}) {
-  const [showAll, setShowAll] = useState(false)
-  return <section className="register" aria-labelledby="expenses-title">
-    <div className="register-heading expense-heading"><h2 id="expenses-title">Expenses without invoices</h2></div>
-    {!expenses.length && <p className="empty-state">No expenses in this period.</p>}
-    <ul className="invoice-list">
-      {(showAll ? expenses : expenses.slice(0, pageSize)).map((expense) => (
-        <li className="invoice-item" key={expense.id}>
-          <details className="expense-detail">
-            <summary className="invoice-row">
-              <span className="invoice-identity">
-                <strong>{expense.description}</strong>
-                <small>{[expense.expenseId, expense.vendor, formatDate(expense.paymentDate)].filter(Boolean).join(' · ')}</small>
-              </span>
-              <span className="invoice-amount">{formatMoney(expense.amount, expense.currency)}</span>
-              <span className="invoice-state">
-                <span className={'status ' + (expense.hasReceipt || expense.linkedInvoice ? 'status-paid' : 'status-unpaid')}>
-                  {expense.linkedInvoice ?? (expense.hasReceipt ? 'Paid' : 'Paid · No receipt')}
-                </span>
-                {expense.syncPending && <small>Sync pending</small>}
-              </span>
-              <Chevron expanded={false} />
-            </summary>
-            <div className="invoice-details detail-actions">
-              {expense.receiptUrl && <a className="button button-outline" href={expense.receiptUrl} target="_blank" rel="noreferrer">Open receipt ↗</a>}
-              {!expense.hasReceipt && <button className="button button-outline" type="button" onClick={() => onReceipt(expense)}>Add receipt</button>}
-              {!expense.linkedInvoice && <button className="button button-outline" type="button" onClick={() => onLink(expense)}>Link to invoice</button>}
-              {expense.hasReceipt && !expense.receiptUrl && <small>Receipt sync pending</small>}
-              {expense.linkedInvoice && <small>Linked to {expense.linkedInvoice}</small>}
-            </div>
-          </details>
-        </li>
-      ))}
-    </ul>
-    {expenses.length > pageSize && <button type="button" aria-expanded={showAll} className="show-button" onClick={() => setShowAll(!showAll)}>
-      {showAll ? 'Show less' : 'Show all expenses'} <Chevron expanded={showAll} />
-    </button>}
-  </section>
-}
-
 export default function App({ user, onLogout }: { user: { name: string }; onLogout: () => void }) {
   const [dashboard, setDashboard] = useState<Dashboard>()
   const [expenses, setExpenses] = useState<Expense[]>([])
@@ -443,6 +441,8 @@ export default function App({ user, onLogout }: { user: { name: string }; onLogo
   const [expandedId, setExpandedId] = useState<string>()
   const [busy, setBusy] = useState<'invoice' | 'receipt' | 'review'>()
   const [receipt, setReceipt] = useState<{ invoice: Invoice; file?: File }>()
+  const [exportUrl, setExportUrl] = useState('')
+  const [uploadResults, setUploadResults] = useState<{ name: string; status: string }[]>([])
   const [payer, setPayer] = useState('')
   const [review, setReview] = useState<{ id: string; invoiceId: string }>()
   const [modalError, setModalError] = useState('')
@@ -490,7 +490,7 @@ export default function App({ user, onLogout }: { user: { name: string }; onLogo
   }, [load, syncing, checkingMail, mailEnabled])
 
   const invoices = dashboard?.invoices ?? []
-  const vendorOptions = [...new Set(invoices.flatMap((invoice) => invoice.vendor ? [invoice.vendor] : []))].sort((a, b) => a.localeCompare(b))
+  const vendorOptions = [...new Set([...invoices, ...expenses].flatMap((row) => row.vendor ? [row.vendor] : []))].sort((a, b) => a.localeCompare(b))
   const yearOptions = [...new Set([
     ...invoices.flatMap((invoice) => invoice.invoiceDate ? [invoice.invoiceDate.slice(0, 4)] : []),
     ...expenses.map((expense) => expense.paymentDate.slice(0, 4)),
@@ -505,8 +505,14 @@ export default function App({ user, onLogout }: { user: { name: string }; onLogo
     (!year || invoice.invoiceDate?.slice(0, 4) === year) &&
     (!awaiting || invoice.paymentStatus === 'unpaid' || invoice.paymentStatus === 'partially_paid'),
   )
-  const visible = showAll ? matches : matches.slice(0, pageSize)
-  const totals = totalByCurrency(matches)
+  const entries = [
+    ...matches.map((invoice) => ({ date: invoice.invoiceDate ?? '', invoice } as const)),
+    ...visibleExpenses.filter((expense) => !awaiting && !expense.linkedInvoice &&
+      (!vendor || expense.vendor === vendor) && (!query || [expense.description, expense.vendor, expense.expenseId].some((value) => value?.toLowerCase().includes(query))))
+      .map((expense) => ({ date: expense.paymentDate, expense } as const)),
+  ].sort((a, b) => b.date.localeCompare(a.date))
+  const visible = showAll ? entries : entries.slice(0, pageSize)
+  const totals = totalByCurrency(entries.map((entry) => 'invoice' in entry ? entry.invoice : { currency: entry.expense.currency, total: entry.expense.amount }))
   const narrowed = Boolean(query || vendor || month || year || awaiting)
   const pendingReview = dashboard?.reviews.find((row) => row.id === review?.id)
   const reviewInvoice = invoices.find((invoice) => invoice.id === review?.invoiceId)
@@ -584,6 +590,64 @@ export default function App({ user, onLogout }: { user: { name: string }; onLogo
     }
   }
 
+  async function uploadBatch(files: File[]) {
+    if (!files.length || busy) return
+    setBusy('invoice')
+    setNotice('')
+    setUploadError('')
+    setUploadResults(files.map((file) => ({ name: file.name, status: 'Queued' })))
+    try {
+      for (const [index, file] of files.entries()) {
+        let status: string
+        try {
+          if (file.size > 10 * 1024 * 1024) throw new Error('File exceeds 10 MB.')
+          const form = new FormData()
+          form.set('kind', 'auto')
+          form.set('files', file)
+          const result = await api<UploadResult>('/api/upload', { method: 'POST', body: form })
+          status = { invoice: 'Bill added', receipt: 'Payment matched', review: 'Needs review', duplicate: 'Already added' }[result.kind]
+        } catch (error) {
+          status = error instanceof Error ? error.message : 'Upload failed.'
+        }
+        setUploadResults((results) => results.map((result, position) => position === index ? { ...result, status } : result))
+      }
+      await load()
+    } finally {
+      setBusy(undefined)
+    }
+  }
+
+  async function exportExpenses() {
+    setUploadError('')
+    setNotice('')
+    setBusy('invoice')
+    try {
+      const result = await api<{ url: string | null }>('/api/expenses/export', { method: 'POST' })
+      setNotice('Expenses exported to Google Sheets.')
+      setExportUrl(result.url ?? '')
+    } catch (error) {
+      setUploadError(error instanceof Error ? error.message : 'Export failed.')
+    } finally {
+      setBusy(undefined)
+    }
+  }
+
+  async function recordReviewedExpense(row: ReceiptReview) {
+    setBusy('review')
+    setModalError('')
+    try {
+      const response = await fetch('/api/receipt-reviews/' + row.id + '/file', { credentials: 'same-origin' })
+      if (!response.ok) throw new Error('Could not open this proof.')
+      const blob = await response.blob()
+      setExpenseForm({ file: new File([blob], row.filename, { type: blob.type }) })
+      setReview(undefined)
+    } catch (error) {
+      setModalError(error instanceof Error ? error.message : 'Could not open this proof.')
+    } finally {
+      setBusy(undefined)
+    }
+  }
+
   async function applyReview() {
     if (!review?.invoiceId) return
     setBusy('review')
@@ -614,41 +678,36 @@ export default function App({ user, onLogout }: { user: { name: string }; onLogo
       </header>
       <main className="workspace">
         <div className="page-title">
-          <h1>Invoice Manager</h1>
+          <h1>Expense Tracker</h1>
           <p>Track invoices, payment proof, and expenses.</p>
         </div>
 
-        <input ref={invoicePicker} type="file" accept={fileTypes} hidden onChange={(event) => {
-          const file = event.target.files?.[0]
+        <input ref={invoicePicker} type="file" accept={fileTypes} multiple hidden onChange={(event) => {
+          const files = Array.from(event.target.files ?? [])
           event.target.value = ''
-          if (file) void uploadFile('invoice', file)
+          void uploadBatch(files)
         }} />
         <div className="upload-grid">
-          {(['invoice', 'receipt'] as const).map((kind) => (
-            <button
-              type="button" key={kind} disabled={Boolean(busy)}
-              className={'upload-action upload-' + kind + (dragged === kind ? ' dragging' : '')}
-              onClick={() => kind === 'invoice' ? invoicePicker.current?.click() : setExpenseForm({})}
-              onDragOver={(event) => { event.preventDefault(); if (!busy) setDragged(kind) }}
-              onDragLeave={() => setDragged(undefined)}
-              onDrop={(event) => {
-                event.preventDefault()
-                setDragged(undefined)
-                const file = event.dataTransfer.files[0]
-                if (file && !busy) {
-                  if (kind === 'invoice') void uploadFile('invoice', file)
-                  else setExpenseForm({ file })
-                }
-              }}
-            >
-              <span className="upload-icon" aria-hidden="true">{kind === 'invoice' ? '↑' : '+'}</span>
-              <span><strong>{kind === 'invoice' ? busy === 'invoice' ? 'Reading invoice…' : 'Upload invoice' : 'Record expense'}</strong>
-                <small>{kind === 'invoice' ? 'Add a new vendor bill' : 'With or without a receipt'}</small></span>
-              <span className="upload-arrow" aria-hidden="true">↗</span>
-            </button>
-          ))}
+          <button type="button" disabled={Boolean(busy)} className={'upload-action upload-invoice' + (dragged ? ' dragging' : '')}
+            onClick={() => invoicePicker.current?.click()}
+            onDragOver={(event) => { event.preventDefault(); if (!busy) setDragged('invoice') }}
+            onDragLeave={() => setDragged(undefined)}
+            onDrop={(event) => { event.preventDefault(); setDragged(undefined); void uploadBatch(Array.from(event.dataTransfer.files)) }}>
+            <span className="upload-icon" aria-hidden="true">↑</span>
+            <span><strong>{busy === 'invoice' ? 'Working…' : 'Upload files'}</strong><small>Drop or browse bills, receipts, and payment proof</small></span>
+          </button>
+          <button type="button" disabled={Boolean(busy)} className="upload-action upload-receipt" onClick={() => setExpenseForm({})}>
+            <span className="upload-icon" aria-hidden="true">+</span>
+            <span><strong>Record expense</strong><small>Add a purchase manually</small></span>
+          </button>
         </div>
         <p className="file-note">PDF, JPG, or PNG · Up to 10 MB per file</p>
+        {!!uploadResults.length && <ul className="feedback batch-results" aria-label="Upload results" aria-live="polite">
+          {uploadResults.map(({ name, status }, index) => <li key={index}><strong>{name}</strong> · {status}</li>)}
+        </ul>}
+        {dashboard?.canExportExpenses && <button type="button" className="button button-outline" disabled={Boolean(busy)}
+          onClick={() => void exportExpenses()}>Export to Google Sheets</button>}
+        {exportUrl && <> <a href={exportUrl} target="_blank" rel="noreferrer">Open Google Sheet</a></>}
         {notice && <p className="feedback" role="status">{notice}</p>}
         {uploadError && <p className="feedback feedback-error" role="alert">{uploadError}</p>}
         {dashboard && !dashboard.googleConnected && <p className="feedback">
@@ -683,16 +742,16 @@ export default function App({ user, onLogout }: { user: { name: string }; onLogo
 
         <section className="register" aria-labelledby="register-title">
           <div className="register-heading">
-            <h2 id="register-title">Invoices</h2>
-            <div className="segments" aria-label="Invoice list">
-              <button type="button" aria-pressed={!awaiting} onClick={() => { setAwaiting(false); resetListView() }}>All invoices</button>
-              <button type="button" aria-pressed={awaiting} onClick={() => { setAwaiting(true); resetListView() }}>Awaiting receipt</button>
+            <h2 id="register-title">Expenses</h2>
+            <div className="segments" aria-label="Expense list">
+              <button type="button" aria-pressed={!awaiting} onClick={() => { setAwaiting(false); resetListView() }}>All expenses</button>
+              <button type="button" aria-pressed={awaiting} onClick={() => { setAwaiting(true); resetListView() }}>Awaiting payment proof</button>
             </div>
           </div>
 
           <div className="filters">
             <input type="search" value={search} onChange={(event) => { setSearch(event.target.value); resetListView() }}
-              aria-label="Search invoices" placeholder="Search vendor or invoice ID / number" />
+              aria-label="Search expenses" placeholder="Search vendor, expense, or invoice number" />
             <select aria-label="Vendor" value={vendor} onChange={(event) => { setVendor(event.target.value); resetListView() }}>
               <option value="">All vendors</option>
               {vendorOptions.map((item) => <option key={item}>{item}</option>)}
@@ -708,19 +767,50 @@ export default function App({ user, onLogout }: { user: { name: string }; onLogo
           </div>
 
           {dashboard && <div className="invoice-totals">
-            <div><span>{narrowed ? 'Matching invoices' : 'Total invoices'}</span><strong>{matches.length}</strong></div>
-            <div><span>Invoice amount</span><strong>
+            <div><span>{narrowed ? 'Matching expenses' : 'Total expenses'}</span><strong>{entries.length}</strong></div>
+            <div><span>Expense amount</span><strong>
               {totals.length ? totals.map(({ currency, amount }) => formatMoney(amount, currency)).join(' · ') : '—'}
             </strong></div>
           </div>}
           {loadError && <p className="feedback feedback-error" role="alert">{loadError} <button className="quiet-link" type="button" onClick={() => void load()}>Retry</button></p>}
-          {!dashboard && !loadError && <p className="empty-state" role="status">Loading invoices…</p>}
+          {!dashboard && !loadError && <p className="empty-state" role="status">Loading expenses…</p>}
           {dashboard && !visible.length && <p className="empty-state">
-            {narrowed ? 'No invoices match this view.' : 'Upload an invoice to start tracking it.'}
+            {narrowed ? 'No expenses match this view.' : 'Upload a file to start tracking expenses.'}
           </p>}
 
           <ul className="invoice-list">
-            {visible.map((invoice) => {
+            {visible.map((entry) => {
+              if ('expense' in entry) {
+                const { expense } = entry
+                return (
+                  <li className="invoice-item" key={'expense-' + expense.id}>
+                    <details className="expense-detail">
+                      <summary className="invoice-row">
+                        <span className="invoice-identity">
+                          <strong>{expense.description}</strong>
+                          <small>{[expense.expenseId, expense.vendor, expense.paidBy, formatDate(expense.paymentDate)].filter(Boolean).join(' · ')}</small>
+                        </span>
+                        <span className="invoice-amount">{formatMoney(expense.amount, expense.currency)}</span>
+                        <span className="invoice-state">
+                          <span className={'status ' + (expense.hasReceipt || expense.linkedInvoice ? 'status-paid' : 'status-unpaid')}>
+                            {expense.linkedInvoice ?? (expense.hasReceipt ? 'Paid' : 'Paid · No receipt')}
+                          </span>
+                          {expense.syncPending && <small>Sync pending</small>}
+                        </span>
+                        <Chevron expanded={false} />
+                      </summary>
+                      <div className="invoice-details detail-actions">
+                        {expense.receiptUrl && <a className="button button-outline" href={expense.receiptUrl} target="_blank" rel="noreferrer">Open receipt ↗</a>}
+                        {!expense.hasReceipt && <button className="button button-outline" type="button" onClick={() => setExpenseForm({ expense })}>Add receipt</button>}
+                        {!expense.linkedInvoice && <button className="button button-outline" type="button" onClick={() => setExpenseLink(expense)}>Link to invoice</button>}
+                        {expense.hasReceipt && !expense.receiptUrl && <small>Receipt sync pending</small>}
+                        {expense.linkedInvoice && <small>Linked to {expense.linkedInvoice}</small>}
+                      </div>
+                    </details>
+                  </li>
+                )
+              }
+              const { invoice } = entry
               const expanded = expandedId === invoice.id
               return <li key={invoice.id} className="invoice-item">
                 <button className="invoice-row" type="button" aria-expanded={expanded}
@@ -741,15 +831,13 @@ export default function App({ user, onLogout }: { user: { name: string }; onLogo
               </li>
             })}
           </ul>
-          {matches.length > pageSize && <button className="show-button" type="button"
+          {entries.length > pageSize && <button className="show-button" type="button"
             aria-expanded={showAll} onClick={() => {
-              if (showAll && !matches.slice(0, pageSize).some((invoice) => invoice.id === expandedId)) setExpandedId(undefined)
+              if (showAll) setExpandedId(undefined)
               setShowAll(!showAll)
-            }}>{showAll ? 'Show less' : 'Show all invoices'} <Chevron expanded={showAll} /></button>}
+            }}>{showAll ? 'Show less' : 'Show all expenses'} <Chevron expanded={showAll} /></button>}
         </section>
         {expenseLoadError && <p className="feedback feedback-error" role="alert">{expenseLoadError} <button className="quiet-link" type="button" onClick={() => void load()}>Retry</button></p>}
-        {!!expenses.length && <ExpenseList expenses={visibleExpenses}
-          onReceipt={(expense) => setExpenseForm({ expense })} onLink={setExpenseLink} />}
       </main>
 
       {expenseForm && <ExpenseForm expense={expenseForm.expense} initialFile={expenseForm.file}
@@ -769,8 +857,9 @@ export default function App({ user, onLogout }: { user: { name: string }; onLogo
           </label>
           {receipt.file && <small className="filename">{receipt.file.name}</small>}
           <label>Paid by <span className="optional">(optional)</span>
-            <input type="text" placeholder="Name of the person who paid" value={payer} maxLength={120}
-              disabled={Boolean(busy)} onChange={(event) => setPayer(event.target.value)} />
+            <select value={payer} disabled={Boolean(busy)} onChange={(event) => setPayer(event.target.value)}>
+              <PayerOptions />
+            </select>
           </label>
           {modalError && <p className="inline-error" role="alert">{modalError}</p>}
           <button className="button button-primary" type="submit" disabled={Boolean(busy) || !receipt.file}>
@@ -803,8 +892,10 @@ export default function App({ user, onLogout }: { user: { name: string }; onLogo
           </div>}
           {modalError && <p className="inline-error" role="alert">{modalError}</p>}
           <button className="button button-primary" type="submit" disabled={Boolean(busy) || !review.invoiceId}>
-            {busy ? 'Confirming…' : 'Confirm match'}
+            {busy ? 'Working…' : 'Confirm match'}
           </button>
+          <button className="button button-outline" type="button" disabled={Boolean(busy)}
+            onClick={() => void recordReviewedExpense(pendingReview)}>Record as a separate expense</button>
         </form>
       </Modal>}
     </>
