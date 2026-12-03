@@ -84,7 +84,7 @@ router.post('/', acceptDocument, async (req, res) => {
         [401, 'The AI provider rejected the API key. Check the key configured for this preview.'],
         [402, 'The AI provider reports insufficient credits. Check the OpenRouter balance and key spending limit.'],
         [403, 'The AI provider denied this request. Check the key permissions and model access.'],
-        [404, 'The AI provider could not find the configured model. Check the model ID and PDF support.'],
+        [404, 'OpenRouter could not route this request. Check that the model has a provider that supports this file type and the app privacy settings.'],
         [429, 'The AI provider is rate limiting requests. Wait briefly and try again.'],
       ])
       console.warn('Invoice extraction failed', {

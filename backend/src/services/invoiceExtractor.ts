@@ -10,7 +10,7 @@ import type { ExtractedInvoice } from '../types/invoice.js'
 const openRouterKey = process.env.OPENROUTER_API_KEY?.trim()
 const googleKey = process.env.GEMINI_API_KEY
 const openRouterModel =
-  process.env.OPENROUTER_MODEL?.trim() || 'google/gemini-2.5-flash-lite'
+  process.env.OPENROUTER_MODEL?.trim() || 'google/gemini-3.1-flash-lite'
 
 const google = !openRouterKey && googleKey
   ? new GoogleGenAI({ apiKey: googleKey })
